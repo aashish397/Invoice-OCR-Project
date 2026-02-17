@@ -103,42 +103,36 @@ def extract_complete_summary(elements):
         return ""
 
     fields = {}
-    # ==================== ULTRA ROBUST INVOICE NUMBER ====================
+
+    # ==================== INVOICE NUMBER ====================
     fields['Invoice Number'] = ""
 
     for i, elem in enumerate(elements):
 
         text = elem['text'].strip().lower()
 
-        # Case: invoice word present
         if "invoice" in text:
 
             label_x = elem['x_center']
             label_y = elem['y_center']
 
-            # Look in next 10 elements only (nearby area)
             for j in range(i + 1, min(i + 12, len(elements))):
 
                 cand = elements[j]
                 val = cand['text'].strip()
 
-                # Must be below
                 if cand['y_center'] <= label_y:
                     continue
 
-                # Relax column restriction
                 if abs(cand['x_center'] - label_x) > 80:
                     continue
 
-                # Must contain digit
                 if not re.search(r'\d', val):
                     continue
 
-                # Avoid date
                 if re.search(r'\d{1,2}[-/]\w+[-/]\d{2,4}', val):
                     continue
 
-                # Accept alphanumeric invoice numbers
                 if re.match(r'^[A-Z0-9\-\/]{3,25}$', val, re.I):
                     fields['Invoice Number'] = val
                     break
@@ -146,107 +140,72 @@ def extract_complete_summary(elements):
             if fields['Invoice Number']:
                 break
 
-    # Invoice Date
+    # ==================== INVOICE DATE ====================
     fields['Invoice Date'] = (
             find_value(r'dated|invoice\s*date', r'[:\-]?\s*(\d{1,2}[-/]\w+[-/]\d+)') or
             find_value(r'^date$', r'[:\-]?\s*(\d{1,2}[-/]\w+[-/]\d+)') or
             ""
     )
 
-    # GSTIN
-    #fields['GSTIN'] = find_value(r'GSTIN', r'[:\-]?\s*(\d{2}[A-Z0-9]{13})') or ""
-
-    # Company Name
-    # fields['Company Name'] = ""
-    # top_candidates = []
+    # ==================== DEBUG: SHOW ALL NUMERIC TEXT ====================
+    # print("\n===== DEBUG ALL NUMERIC TEXT =====")
     # for e in elements:
-    #     txt = e['text'].strip()
-    #     if e['y_center'] < 250:
-    #         alpha_ratio = sum(c.isalpha() for c in txt) / max(len(txt), 1)
-    #         if alpha_ratio > 0.6 and len(txt) >= 10:
-    #             if not re.search(r'invoice|dated|state|code|bill to|reference', txt, re.I):
-    #                 top_candidates.append((e['y_center'], txt))
+    #     raw = e['text']
+    #     cleaned = raw.replace(",", "").strip()
+    #     if re.search(r'\d', cleaned):
+    #         print("RAW:", repr(raw), " | CLEANED:", cleaned)
+    # print("==================================\n")
     #
-    # if top_candidates:
-    #     fields['Company Name'] = sorted(top_candidates, key=lambda x: x[0])[0][1]
-
-    # Address
-    # fields['Address'] = ""
-    # for elem in elements:
-    #     if re.search(r'address|civil|line|street', elem['text'], re.I):
-    #         fields['Address'] = elem['text']
-    #         break
-
-    # Phone/Mobile
-    # fields['Phone'] = ""
-    # for elem in elements:
-    #     phone_match = re.search(r'(\d{10}|\d{3}[-\s]\d{3}[-\s]\d{4})', elem['text'])
-    #     if phone_match:
-    #         fields['Phone'] = phone_match.group(1)
-    #         break
-
-    # Email
-    # fields['Email'] = ""
-    # for elem in elements:
-    #     email_match = re.search(r'([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})', elem['text'])
-    #     if email_match:
-    #         fields['Email'] = email_match.group(1)
-    #         break
-
-    # Totals
-    # fields['Subtotal'] = find_value(r'sub\s*total', r'[:\-₹\s]*([0-9,]+\.?\d*)') or ""
-    # fields['CGST'] = find_value(r'CGST', r'[:\-₹\s]*([0-9,]+\.?\d*)') or ""
-    # fields['SGST'] = find_value(r'SGST', r'[:\-₹\s]*([0-9,]+\.?\d*)') or ""
-    # fields['IGST'] = find_value(r'IGST', r'[:\-₹\s]*([0-9,]+\.?\d*)') or ""
-    # fields['TCS'] = find_value(r'TCS', r'[:\-₹\s]*([0-9,]+\.?\d*)') or ""
-
-    # ==================== FIX: Grand Total Detection (FINAL TOTAL ROW - STRICT) ====================
+    # ==================== GRAND TOTAL (OCR-TOLERANT) ====================
     fields['Grand Total'] = ""
 
-    for i, e in enumerate(elements):
-        txt = e['text'].strip()
-        txt_lower = txt.lower()
+    for i, elem in enumerate(elements):
 
-        # Match "Total" or "Grand Total" text
-        if txt_lower == 'total' or txt_lower == 'grand total' or txt_lower.startswith('total'):
-            row_y = e['y_center']
+        raw_text = elem['text']
+        text_lower = raw_text.lower()
 
-            # Scan ALL elements on this row and nearby rows (±10px for wrapping)
-            amounts_on_row = []
-            for el in elements:
-                # Check if element is on the same row or very close (for wrapped text)
-                if abs(el['y_center'] - row_y) <= 12:
-                    # Look for amount with rupee symbol or just numbers
-                    # Pattern: ₹ 3,95,137.00 or 3,95,137.00
-                    m = re.search(r'₹\s*([0-9,]+\.?\d*)', el['text'])
-                    if not m:
-                        # Fallback: look for number pattern without ₹
-                        m = re.search(r'^([0-9,]+\.?\d*)$', el['text'].strip())
+        # Detect total anchor even if merged
+        if "total" in text_lower:
 
-                    if m:
-                        clean_amount = m.group(1).replace(',', '')
-                        amounts_on_row.append({
-                            'x': el['x_center'],
-                            'amount': clean_amount
-                        })
+            # Check same element first
+            possible_texts = [raw_text]
 
-            # If amounts found, take the RIGHTMOST one (usually the actual total)
-            if amounts_on_row:
-                amounts_on_row.sort(key=lambda x: x['x'])
-                fields['Grand Total'] = amounts_on_row[-1]['amount']
-                break    # Clean up values
-    for key in fields:
-        if fields[key]:
-            fields[key] = fields[key].replace(',', '').strip()
+            # Also check next 3 nearby elements
+            for j in range(i + 1, min(i + 4, len(elements))):
+                possible_texts.append(elements[j]['text'])
 
-    # Print what was found
-    for key, value in fields.items():
-        status = "✓" if value else "✗"
-        print(f"   {status} {key}: {value if value else 'Not found'}")
+            for candidate in possible_texts:
+
+                cleaned = candidate.replace(",", "").strip()
+
+                # Extract numeric part even if corrupted
+                match = re.search(r'\d+\.\d*', cleaned)
+
+                if match:
+                    number_str = match.group()
+
+                    # Remove trailing dot if exists
+                    if number_str.endswith("."):
+                        number_str = number_str[:-1]
+
+                    try:
+                        value = float(number_str)
+
+                        # Ignore very small numbers (like 0.5 or 35.00 qty)
+                        if value > 50000:
+                            fields['Grand Total'] = f"{value:.2f}"
+                            break
+                    except:
+                        pass
+
+            if fields['Grand Total']:
+                break
+
+    # print("   ✓ Invoice Number:", fields['Invoice Number'])
+    # print("   ✓ Invoice Date:", fields['Invoice Date'])
+    # print("   ✓ Grand Total:", fields['Grand Total'] if fields['Grand Total'] else "Not found")
 
     return fields
-
-
 # ==================== GROUP INTO ROWS ====================
 def group_into_rows(elements, threshold=15):
     if not elements:
@@ -355,35 +314,11 @@ def find_table_boundaries(rows):
         last_y = current_y
 
     return header_idx, end_idx, columns
-# ============================description function================================
-def extract_description_from_all(all_text: str, qty: str, amount: str) -> str:
-    """
-    Extract description by removing qty/unit and amount from full OCR row text
-    """
-    if not all_text:
-        return ""
-
-    desc = all_text
-
-    # remove amount
-    if amount:
-        desc = desc.replace(amount, "")
-
-    # remove quantity + unit (e.g. '2.00 CS')
-    if qty:
-        desc = desc.replace(qty, "")
-
-    # remove extra numbers at start (SI No)
-    desc = re.sub(r'^\s*\d+\s*', '', desc)
-
-    # clean multiple spaces
-    desc = re.sub(r'\s{2,}', ' ', desc)
-
-    return desc.strip()
-
 
 # ==================== EXTRACT LINE ITEMS ====================
 def extract_line_items(rows, header_idx, end_idx, columns):
+    print("\n🚨 extract_line_items FUNCTION CALLED 🚨\n")
+
     """Extract line items with improved column mapping"""
 
     if header_idx is None:
@@ -399,6 +334,8 @@ def extract_line_items(rows, header_idx, end_idx, columns):
 
     # Find X positions where numbers cluster (these are numeric columns)
     x_positions = [e['x_center'] for e in all_table_elements if re.search(r'\d', e['text'])]
+
+    clusters = []
 
     # Cluster X positions to find columns
     if x_positions:
@@ -475,129 +412,179 @@ def extract_line_items(rows, header_idx, end_idx, columns):
 
     print(f"   ✓ Final column mapping: {list(col_map.keys())}")
 
-    # ================= AMOUNT ANCHOR BASED EXTRACTION =================
-
+    # ================= ROW BASED EXTRACTION (FIXED VERSION) =================
     items = []
     auto_sl = 1
+    footer_rows_collected = []
 
-    # Get all elements in table zone
-    all_table_elements = []
-    for i in range(header_idx + 1, end_idx):
-        all_table_elements.extend(rows[i])
+    for row in rows[header_idx + 1:end_idx]:
+        row_sorted = sorted(row, key=lambda x: x['x_center'])
+        row_text_full = " ".join(e['text'] for e in row_sorted)
+        row_text_lower = row_text_full.lower()
 
-    amount_col_x = col_map['amount']['x_center']
+        numeric_values = []
 
-    for elem in all_table_elements:
+        # 👇 your new numeric cleaning block goes here
+        for e in row_sorted:
 
-        # Detect valid amount element (rightmost column)
-        if abs(elem['x_center'] - amount_col_x) < 80:
+            raw = e['text']
+            val = raw.replace(',', '').strip()
+            val = re.sub(r'cs$', '', val, flags=re.I)
+            val = re.sub(r'\.$', '', val)
+            # Step 3.5: fix leading dot (.00 → 0.00)
+            if val.startswith('.'):
+                val = '0' + val
 
-            text = elem['text'].strip()
+            if val.count('.') > 1:
+                parts = val.split('.')
+                val = ''.join(parts[:-1]) + '.' + parts[-1]
 
-            # --- FLEXIBLE AMOUNT DETECTION ---
+            if re.match(r'^\d+(\.\d+)?$', val):
+                numeric_values.append(val)
 
-            clean_text = text.replace(',', '').strip()
+        # ------------------------
+        # FOOTER DETECTION
+        # ------------------------
+        if any(k in row_text_lower for k in ['tcs', 'round', 'chargeable']):
+            print("📌 CLASSIFIED AS: FOOTER ADJUSTMENT")
 
-            # Accept:
-            # 1234
-            # 1234.5
-            # 1234.56
-            # 1234.567
-            # Even slightly broken decimals
+            amount_val = numeric_values[-1] if numeric_values else ""
 
-            # Remove anything except digits and dot
-            numeric_candidate = re.sub(r'[^0-9.]', '', text)
+            footer_rows_collected.append({
+                'Sl No': "",
+                'Description': row_text_full.strip(),
+                'Qty': "",
+                'Rate': "",
+                'Amount': amount_val
+            })
+            continue
 
-            # Fix multiple dots (OCR issue)
-            if numeric_candidate.count('.') > 1:
-                parts = numeric_candidate.split('.')
-                numeric_candidate = ''.join(parts[:-1]) + '.' + parts[-1]
+        # ------------------------
+        # TOTAL ROW
+        # ------------------------
+        if 'total' in row_text_lower:
 
-            # Remove trailing dot
-            if numeric_candidate.endswith('.'):
-                numeric_candidate = numeric_candidate[:-1]
+            qty_val = ""
+            amount_val = ""
 
-            # Now validate
-            if re.match(r'^\d+(\.\d+)?$', numeric_candidate):
+            if len(numeric_values) >= 1:
+                amount_val = numeric_values[-1]
 
-                try:
-                    if float(numeric_candidate) < 100:  # avoid qty numbers
-                        continue
-                except:
-                    continue
+            if len(numeric_values) >= 2:
+                qty_val = numeric_values[-2]
 
-                amount_val = numeric_candidate
+            footer_rows_collected.append({
+                'Sl No': "",
+                'Description': row_text_full.strip(),
+                'Qty': qty_val,
+                'Rate': "",
+                'Amount': amount_val
+            })
+            continue
 
-                # Avoid very small numbers (like qty)
-                try:
-                    if float(clean_text) < 10:
-                        continue
-                except:
-                    continue
-                amount_val = clean_text
+        # ------------------------
+        # PRODUCT ROW VALIDATION (FINAL CORRECT VERSION)
+        # ------------------------
+        if len(numeric_values) < 2:
+            continue
 
-                row_y = elem['y_center']
+        rate_val = numeric_values[-2]
+        amount_val = numeric_values[-1]
 
-                # Dynamic row tolerance
-                row_height = 20  # try 20 first
 
-                row_cluster = [
-                    e for e in all_table_elements
-                    if abs(e['y_center'] - row_y) <= row_height
-                ]
+        # SMART QTY DETECTION (FINAL STABLE VERSION)
+        # ------------------------
 
-                row_cluster_sorted = sorted(row_cluster, key=lambda x: x['x_center'])
+        qty_val = ""
 
-                row_text = " ".join(e['text'] for e in row_cluster_sorted)
+        if len(numeric_values) >= 3:
 
-                amount_val = text.replace(',', '')
+            first_val = numeric_values[0]
 
-                # --- UNIVERSAL QTY DETECTION ---
+            try:
+                first_float = float(first_val)
+                rate_float = float(rate_val)
+                amount_float = float(amount_val)
 
-                decimal_numbers = []
+                # 🔥 OCR rounding tolerant comparison
+                if first_float == 0.0 and abs(rate_float - amount_float) < 1:
+                    qty_val = "1.00"
 
-                for e in row_cluster:
-                    matches = re.findall(r'\d+\.\d+', e['text'])
-                    for m in matches:
-                        decimal_numbers.append(float(m))
+                elif first_float == 0.0:
+                    qty_val = ""
 
-                # Remove amount
-                try:
-                    decimal_numbers.remove(float(amount_val))
-                except:
-                    pass
+                elif abs(rate_float - amount_float) < 1:
+                    qty_val = "1.00"
 
-                # Remove rate (if exists and close to amount/qty ratio)
-                rate_candidates = [n for n in decimal_numbers if n > 50]
-                for r in rate_candidates:
-                    decimal_numbers.remove(r)
+                elif first_float <= 100:
+                    qty_val = first_val
 
-                # Remaining smallest decimal is qty
-                if decimal_numbers:
-                    qty_val = f"{min(decimal_numbers):.2f}"
-                else:
-                    qty_val = ''
+            except:
+                qty_val = ""
 
-                # Remove quantity and amount from description
-                desc = re.sub(r'\d+\.?\d*\s*CS', '', row_text, flags=re.I)
-                desc = desc.replace(text, '').replace(clean_text, '')
-                desc = re.sub(r'\b\d+(?:,\d+)*\b', '', desc)
-                desc = re.sub(r'\s+', ' ', desc).strip()
+        elif len(numeric_values) == 2:
+            try:
+                rate_float = float(numeric_values[-2])
+                amount_float = float(numeric_values[-1])
 
-                try:
-                    rate_val = f"{float(amount_val) / float(qty_val):.2f}"
-                except:
-                    rate_val = ''
+                if abs(rate_float - amount_float) < 1:
+                    qty_val = "1.00"
+            except:
+                qty_val = ""
 
-                items.append({
-                    'Sl No': str(auto_sl),
-                    'Description': desc,
-                    'Qty': qty_val,
-                    'Rate': rate_val,
-                    'Amount': amount_val
-                })
+        # ------------------------
+        # STRICT FINAL AMOUNT FIX
+        # ------------------------
 
-                auto_sl += 1
+        try:
+            qty_float = float(qty_val) if qty_val else 1.0
+            rate_float = float(rate_val)
+
+            calculated_amount = round(qty_float * rate_float, 2)
+
+            rate_val = f"{rate_float:.2f}"
+            amount_val = f"{calculated_amount:.2f}"
+            qty_val = f"{qty_float:.2f}"
+
+        except:
+            pass
+
+        # Description extraction (left of qty column)
+        desc_parts = []
+        for e in row_sorted:
+            if e['x_center'] < col_map['qty']['x_center'] - 50:
+                desc_parts.append(e['text'])
+
+        desc = " ".join(desc_parts).strip()
+        # Remove leading serial number (1,2,3 etc stuck with text)
+#        desc = re.sub(r'^\d+\s*', '', desc).strip()
+
+        # Fix missing space between number and text
+        desc = re.sub(r'(\d)([A-Za-z])', r'\1 \2', desc)
+
+        # Fix missing space before ML
+        desc = re.sub(r'(\d)(ML)', r'\1 \2', desc)
+
+        if len(desc) < 5:
+            continue
+
+        # ------------------------
+        # FINAL CHECK BEFORE APPEND
+        # ------------------------
+
+
+        items.append({
+            'Sl No': str(auto_sl),
+            'Description': desc,
+            'Qty': qty_val,
+            'Rate': rate_val,
+            'Amount': amount_val
+        })
+
+        auto_sl += 1
+
+    # Append footer rows at bottom
+    items.extend(footer_rows_collected)
 
     return pd.DataFrame(items), end_idx
 
@@ -635,9 +622,11 @@ def clean_amount(val):
 
     val = str(val).strip().replace(',', '')
 
-    if val.count('.') > 1:
-        parts = val.split('.')
-        val = ''.join(parts[:-1]) + '.' + parts[-1]
+    val = re.sub(r'[^0-9.]', '', val)
+
+    match = re.search(r'\d+\.\d{1,2}|\d+', val)
+    if match:
+        val = match.group()
 
     try:
         return float(val)
@@ -700,21 +689,6 @@ def main():
     # ==================== COMBINE ALL LINE ITEMS ====================
     items_df = pd.concat(all_items, ignore_index=True) if all_items else pd.DataFrame()
 
-    # ==================== FIX GRAND TOTAL (OCR FIRST, FALLBACK TO CALC) ====================
-    if summary is not None and len(items_df) > 0:
-        try:
-            # 1️⃣ If OCR already captured Grand Total correctly, KEEP IT
-            if summary.get('Grand Total'):
-                summary['Grand Total'] = summary['Grand Total']
-
-            # 2️⃣ Fallback: calculate from line items only
-            else:
-                items_df['Amount'] = items_df['Amount'].apply(clean_amount)
-                summary['Grand Total'] = f"{items_df['Amount'].sum():.2f}"
-
-        except:
-            pass
-
     # ==================== FLATTEN SUMMARY WITH LINE ITEMS ====================
     if summary is not None and len(items_df) > 0:
         summary_df = pd.DataFrame([summary])
@@ -762,7 +736,7 @@ def main():
         print(items_df.to_string(index=False))
 
     print("\n" + "=" * 60)
-    print(f"✅ EXCEL CREATED: {OUTPUT_EXCEL}")
+    print(f"✅ EXCEL CREATED: {OUTPUT_EXCEL}")                                                                
     print("=" * 60)
 
 
